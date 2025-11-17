@@ -1,0 +1,199 @@
+import csv
+import re
+import os
+import sys
+import json
+from typing import List, Optional, Dict, Any
+
+# --- Helper Functions (Copied from generate_schema.py for consistency) ---
+
+def clean_column_name_to_field(column_name: str) -> Optional[str]:
+    """Converts a raw CSV column header into a camelCase Prisma field name."""
+    
+    # 1. Clean column name for illegal characters
+    cleaned_column_name = re.sub(r'[^a-zA-Z0-9\s_]', '_', column_name)
+    
+    # Split on spaces and underscores, filtering out empty strings
+    field_name_parts = [part for part in re.split(r'[_\s]+', cleaned_column_name) if part]
+
+    if not field_name_parts:
+        return None
+
+    # Convert to camelCase
+    field_name = field_name_parts[0].lower()
+    
+    # Capitalize subsequent parts
+    for part in field_name_parts[1:]:
+        if part:
+            field_name += part.capitalize()
+            
+    return field_name
+
+
+def get_model_names_from_path(csv_file_path: str) -> Optional[str]:
+    """Replicates the PascalCase model naming from generate_schema.py."""
+    base_name = os.path.basename(csv_file_path).replace('.csv', '')
+    
+    # Python's capitalize() used in generate_schema.py capitalizes the first letter
+    # and lowercases the rest of the word segment.
+    model_name = "".join(
+        word.lower().capitalize()  # Ensure consistency with observed output Studentsperformance
+        for word in re.split(r'[-_ ]', base_name) 
+        if word
+    )
+    
+    return model_name
+
+
+def convert_value_to_ts_literal(value: str) -> str:
+    """
+    Converts a raw string value into its JavaScript/TypeScript literal representation.
+    Ensures numbers, booleans, and dates are not quoted as strings.
+    """
+    if value is None or value.strip() == '':
+        return 'null'
+        
+    v = value.strip()
+    v_lower = v.lower()
+    
+    # 1. Check for Boolean
+    if v_lower in ('true', '1', 'yes'): return 'true'
+    if v_lower in ('false', '0', 'no'): return 'false'
+
+    # 2. Check for Numeric (Int or Float)
+    try:
+        if '.' in v:
+            return str(float(v))
+        return str(int(v))
+    except ValueError:
+        pass # Not numeric
+    
+    # 3. Check for DateTime (using regex from infer_prisma_type)
+    if re.match(r'^\d{4}-\d{2}-\d{2}([\sT]\d{2}:\d{2}:\d{2}(\.\d+)?Z?)?$', v):
+        return f"new Date('{v}')"
+        
+    # 4. Default: String (Use json.dumps for safe quoting and escaping)
+    return json.dumps(v)
+
+# --- Main Generator Logic ---
+
+def generate_seed_ts(csv_file_path: str, output_path: str):
+    """Reads a CSV file, processes all data rows, and writes a static seed.ts file."""
+    
+    model_name = get_model_names_from_path(csv_file_path)
+    if not model_name:
+        print(f"Error: Could not determine model name for {csv_file_path}")
+        return
+
+    # Prisma client access key is the camelCase version of the model name
+    client_model_key = model_name[0].lower() + model_name[1:]
+
+    all_records_ts: List[str] = []
+    
+    try:
+        with open(csv_file_path, mode='r', newline='', encoding='utf-8') as file:
+            reader = csv.reader(file)
+            try:
+                header = next(reader)
+            except StopIteration:
+                print(f"Error: CSV file '{csv_file_path}' is empty.")
+                return
+
+            # Determine the Prisma field names based on the headers
+            field_name_map = [clean_column_name_to_field(col) for col in header]
+
+            # Process all data rows
+            for row in reader:
+                record: Dict[str, str] = {}
+                
+                for i, raw_value in enumerate(row):
+                    if i >= len(field_name_map):
+                        continue # Skip columns beyond the header size
+                        
+                    prisma_field = field_name_map[i]
+                    
+                    # Ensure we skip if field name was invalid OR if the value is empty
+                    if prisma_field and raw_value is not None and raw_value.strip() != '':
+                        ts_literal = convert_value_to_ts_literal(raw_value)
+                        record[prisma_field] = ts_literal
+                
+                # Format the record dictionary into a TypeScript object literal string
+                if record:
+                    fields_str = ",\n        ".join(
+                        f'{k}: {v}' for k, v in sorted(record.items())
+                    )
+                    all_records_ts.append(f"    {{\n        {fields_str}\n    }}")
+            
+    except FileNotFoundError:
+        print(f"Error: CSV file not found at {csv_file_path}")
+        return
+    except Exception as e:
+        print(f"Error processing CSV file '{csv_file_path}': {e}")
+        return
+
+    data_list_str = ",\n".join(all_records_ts)
+
+    # --- Generate the Final seed.ts Content ---
+    
+    template = f"""// prisma/seed.ts
+// Generated by generate_seed_ts.py from {os.path.basename(csv_file_path)}
+
+import {{ PrismaClient }} from "@prisma/client";
+
+const prisma = new PrismaClient();
+
+async function main() {{
+  console.log("Start seeding model {model_name}...");
+  
+  // 1. Clear existing data (Optional, but recommended for clean seeding)
+  await (prisma as any).{client_model_key}.deleteMany({{}}); 
+  console.log(`Cleared existing data for {model_name}.`);
+
+  // 2. Seed data using createMany (optimized insertion)
+  const recordsToSeed = [
+{data_list_str}
+  ];
+
+  if (recordsToSeed.length > 0) {{
+    const result = await (prisma as any).{client_model_key}.createMany({{
+      data: recordsToSeed,
+      // NOTE: skipDuplicates is intentionally omitted as it is invalid for models
+      // using only an auto-incrementing ID for uniqueness check.
+    }});
+    console.log(`✅ Successfully seeded ${{result.count}} records into model {model_name}.`);
+  }} else {{
+    console.log("No valid records found to seed.");
+  }}
+}}
+
+main()
+  .catch((e) => {{
+    console.error(e);
+    process.exit(1);
+  }})
+  .finally(async () => {{
+    await prisma.$disconnect();
+  }});
+"""
+
+    # Write the generated content to the output file
+    try:
+        with open(output_path, 'w', encoding='utf-8') as f:
+            f.write(template)
+        print(f"✅ Successfully generated seed file for '{model_name}' at {output_path}.")
+    except Exception as e:
+        print(f"Error writing to seed.ts: {e}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("Error: No CSV file path provided.")
+        print("Usage: python generate_seed_ts.py <path/to/file.csv>")
+        sys.exit(1)
+
+    csv_path = sys.argv[1]
+    SEED_PATH = "prisma/seed.ts"
+    
+    os.makedirs(os.path.dirname(SEED_PATH), exist_ok=True)
+    
+    generate_seed_ts(csv_path, SEED_PATH)
