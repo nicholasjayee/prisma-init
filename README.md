@@ -1,6 +1,4 @@
-This documentation has been thoroughly reviewed, clarified, and updated to reflect the robust two-stage schema generation and seeding pipeline (Python preparation + TypeScript execution).
-
----
+## Prisma Setup
 
 # 🚀 Initializing Yarn, TypeScript, and Prisma Project
 
