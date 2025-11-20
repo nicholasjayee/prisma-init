@@ -6,11 +6,17 @@
     "dev": "ts-node src/index.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
+    "prisma:studio": "prisma studio",
+    "prisma:push": "prsima db push",
+    "prisma:format": "prisma format",
+    "prisma:reset": "prisma migrate reset",
+    "prisma:seed": "prisma db seed",
+    "prisma:reset:noseed": "prisma migrate reset --skip-seed",
     "prisma:csv:schema": "python prisma/generate_schema.py",
     "prisma:csv:seedgen": "python prisma/generate_seed_ts.py",
-    "prisma:seed": "prisma db seed",
-    "data:process": "yarn prisma:csv:schema $1 && yarn prisma:csv:seedgen $1",
-    "data:seed": "yarn prisma:seed:csv $1 && yarn prisma:seed"
+    "data:process": "bash -c 'yarn prisma:csv:schema \"$0\" && yarn prisma:csv:seedgen \"$0\"'",
+    "data:seed": "bash -c 'yarn prisma:csv:seedgen \"$0\" && yarn prisma:seed'",
+    "data:clean": "cp prisma/schema.base prisma/schema.prisma && rm -rf prisma/migrations && prisma db push --force-reset"
   },
   "prisma": {
     "seed": "ts-node --esm prisma/seed.ts"
