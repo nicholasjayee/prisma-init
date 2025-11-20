@@ -1,5 +1,7 @@
 # 🚀 Prisma Dynamic CSV Ingestion Project
 
+<img src="./image.png" width="100%"/>
+
 A comprehensive guide to setting up a Node.js environment using Yarn, TypeScript, and Prisma. This project is optimized for **dynamic schema generation**, allowing you to instantly turn any CSV file into a database table and API.
 
 ---
